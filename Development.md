@@ -6,9 +6,9 @@ under `src/`, installed into a virtualenv with [uv](https://docs.astral.sh/uv/).
 
 ```bash
 make install           # uv sync --frozen
-make check             # lock check, ruff format and lint, mypy --strict, unit and web tests, coverage gate 85 %
+make check             # lock check, ruff and the workflow linters, mypy --strict, unit and web tests, coverage gate 85 %
 make lock-check        # uv lock --check: pyproject.toml and uv.lock agree
-make lint              # ruff format --check and ruff check, no changes
+make lint              # ruff format --check and ruff check; zizmor and actionlint on the workflows (needs Docker); no changes
 make type              # mypy --strict
 make test              # unit and web tests with the coverage gate
 make fmt               # ruff format and the auto-fixes
@@ -45,7 +45,7 @@ tests/
                   FakeClock and the control file in tests/fakes
   web/            the API through httpx against the ASGI app, with fake engine and TrueNAS
   integration/    against the compose stack: real sshd, key and password users, a stop mid-run
-compose/          the integration stack, its sshd image, and make run's override
+compose/          the integration stack, its sshd image, make run's override, and the pin of the actionlint image
 docs/wiki/        these pages; pushed to the GitHub wiki
 ```
 
@@ -104,18 +104,37 @@ Python packages present are the application's. To scan a build:
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image remotebackups:dev
 ```
 
-Actions are pinned to commit SHAs; Dependabot keeps them, the Python lock file and the base
-images current, grouped, with a 14-day cooldown after a release.
+Actions are pinned to commit SHAs; Dependabot keeps them, the Python lock file, the base
+images and the images named in the test and demo compose files current, grouped, with a
+14-day cooldown after a release. Its configuration is read from `main`, and its security
+updates ignore the cooldown and the target branch: they open against `main` at once, so
+retarget them to `develop` (`gh pr edit N --base develop`) to ship with the next release.
+
+The workflows hold only what they need. Neither has a permission at the workflow level
+beyond reading the code, the release job alone may write packages, no checkout leaves its
+token in the working copy, and a newer CI run on the same branch replaces the one in
+progress. The Docker Hub credentials are the secrets of a GitHub environment, `release`,
+which only `main`, `develop` and `v*` tags may use, so no other branch's workflow and no job
+of the CI workflow can read them. `make lint` holds the workflows to all of this with
+zizmor's strictest persona and with actionlint.
+
+In the repository's settings, rulesets keep `main` from being force-pushed or deleted and
+`v*` tags from being moved or deleted, a workflow that declares no permissions gets a
+read-only token, and CodeQL's default setup scans the Python, the JavaScript and the
+workflows on `main` and on pull requests into it.
 
 ## Branches and releases
 
 Work happens on `develop`. `wip` is the scratch branch ahead of it. A release:
 
-1. Set `version` in `pyproject.toml` (two parts: after 2.5 comes 2.6) and turn the
-   changelog's *Unreleased* section into the version with the date.
-2. Commit on `develop`, merge `develop` into `main`, tag `vX.Y`, push both branches and the
-   tag. The Release workflow refuses a tag that does not match the package version.
+1. Set `version` in `pyproject.toml` (two parts: after 2.5 comes 2.6), run `uv lock` so the
+   lock file carries it, turn the changelog's *Unreleased* section into the version with the
+   date, and move the tag examples in the README and in the wiki's Installation and API pages.
+2. Commit on `develop`, fast-forward `main` to it, tag `vX.Y`, push both branches and the
+   tag. The Release workflow refuses a tag that does not match the package version, and the
+   tag cannot be moved afterwards.
 3. Create the GitHub release from the tag with the changelog section as its notes.
+4. Publish the wiki as below and fast-forward `wip` to `develop`.
 
 Commit messages are semantic (`fix:`, `feat:`, `docs:`, `ci:`, `build:`, `refactor:`,
 `style:`, `chore:`) with a short title and one explanatory paragraph.
