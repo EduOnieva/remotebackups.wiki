@@ -36,15 +36,29 @@ or use `auto`, which turns TrueNAS on only when a key is set.
 **`rsync.options: '--delete' is decided per run and cannot be set here`**
 `--delete`, `--dry-run` and `--timeout` (and any flag starting with them) are chosen per run,
 so `rsync.options`, `rsync.extra_options`, `RSYNC_EXTRA_OPTIONS` and a folder's
-`extra_options` refuse them. Remove the flag; use the toggles, `run-once --delete` or
+`extra_options` refuse them, as do their other spellings `--del` and `-n` (also inside a
+bundle such as `-avn`). Remove the flag; use the toggles, `run-once --delete` or
 `schedule.rsync_timeout` instead.
+
+**`folders[0].extra_options: 'X' is not an option and rsync would copy it as a path`**
+An entry in an options list does not start with `-`. rsync would take it as one more source
+and copy it into the folder's destination. Usually a typo (`X` for `-X`) or a value written
+as its own entry: write `--exclude=cache/` rather than `["--exclude", "cache/"]`.
 
 **`Cannot start: the web UI cannot listen on port 8080`** (exit 3)
 Something else in the container's network namespace already uses the port, typically with
 the Tailscale sidecar. `WEB_PORT` selects another one; the healthcheck follows it.
 
+**`Cannot start: cannot write /config (Read-only file system)`** (exit 3)
+The container is read-only (`read_only: true` in the compose files) and `/config` is not a
+mounted folder. When the message names `/run/remotebackups` instead, the runtime tmpfs is
+missing. Add the `volumes:` or the `tmpfs:` line from the compose files.
+
 **`/config is not a mounted volume; configuration and history will be lost with the container`**
-A warning at startup: `/config` is in the container's own filesystem. Add the volume.
+A warning at startup: `/config` is in the container's own filesystem. Add the volume. Up to
+2.6 the image declared `/config` as a volume, so Docker put a forgotten mount in an anonymous
+volume and this warning could not appear; `docker cp remotebackups:/config ./config` on the
+old container copies that configuration out.
 
 **`No config.yaml found; wrote a commented example`**
 Normal on the first start. Add `folders:` to the file; no restart needed.

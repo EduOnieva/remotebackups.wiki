@@ -82,12 +82,23 @@ to `main` and `develop` and on tags:
 | push to `develop` | `develop` |
 | push to `main` | `latest` |
 | tag `vX.Y` | `X.Y` and `X` |
-| every Monday, and on demand | `latest`, `X.Y` and `X` rebuilt from `main` without the layer cache |
+| every Monday, and on demand | `latest`, `X.Y` and `X` rebuilt from `main` |
+
+Nothing is pushed before it is tested: the Release workflow first builds the amd64 image and
+runs the integration stack against it, and the amd64 image it then pushes is that same
+build. The weekly and on-demand runs end with a Trivy scan of that image, which fails the run
+when a vulnerability has a fix the image lacks, whatever its severity; the image is already
+published by then, since a rebuilt image is better than the one it replaces. A failed Monday
+run therefore means either a broken build or something to ship.
 
 Images go to Docker Hub and GHCR for amd64 and arm64, with provenance and an SBOM. The
 runtime image is Alpine with rsync, openssh-client, sshpass and tini, plus the locked
-virtualenv; pip and the other interpreter tooling are removed, so the only Python packages
-present are the application's. To scan a build:
+virtualenv, shipped as a single layer. The Python base image and uv are pinned by tag and
+digest. The build runs `apk upgrade` and every published image is built without the layer
+cache, so Alpine's fixes for the base image's own packages arrive with each build, the
+weekly one included. pip, the other interpreter tooling, SQLite, the C headers and CPython's
+test modules are removed, and with one layer they are not left behind underneath; the only
+Python packages present are the application's. To scan a build:
 
 ```bash
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image remotebackups:dev
