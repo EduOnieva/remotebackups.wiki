@@ -6,12 +6,40 @@ does not need to be root, and it is better when it is not.
 
 ## Why the user is not root, and what that means
 
-A user that is not root cannot change the owner or group of the files it writes. With
-rsync's plain `-a` every run would end in "partial transfer due to error" (exit 23) after
-copying everything, because the ownership step fails. That is why `rsync.preserve_ownership`
-defaults to `false`, which adds `--no-owner --no-group`: files on the destination belong to
-the backup user, permissions and timestamps are kept. Set `preserve_ownership: true` only
-when the destination user is root and you want the original owners on the copy.
+A user that is not root cannot give the files it writes another owner: rsync's manual says
+it then leaves them owned by that user, and keeps only the groups that user belongs to. So
+`rsync.ownership` defaults to `off`, which adds `--no-owner --no-group`: files on the
+destination belong to the backup user, permissions and timestamps are kept. `preserve` keeps
+owners when the destination user is root.
+
+## Keeping owners with a destination user that is not root
+
+A folder that holds files of several owners, such as one folder per service, comes back
+from a plain backup owned by whoever restores it. `ownership: fake-super` keeps the owners
+without root on the destination: rsync there stores each file's owner, group and full mode
+in an extended attribute, `user.rsync.%stat`, and hands them back to a restore that asks for
+it (see [[Operations]]). It adds `--numeric-ids -M--fake-super`: numeric ids because the
+user names inside the container are Alpine's, not your server's, and `-M` because only the
+destination's rsync stores the attribute.
+
+- **What it needs:** a destination file system where the backup user may write user extended
+  attributes. ext4 and ZFS do; a share mounted from elsewhere may not.
+- **What you see:** on the destination every file still belongs to the backup user; only
+  rsync with `--fake-super` reads the stored owners. `getfattr -d -m - file` shows the
+  attribute, for example `user.rsync.%stat="100600 0,0 2010:2010"`: mode, device, uid:gid.
+- **Switching it on** for a backup that already exists sends attributes, not data: the
+  first run lists every file as changed in its attributes only.
+- **The careful way in:** set `ownership: fake-super` on one small folder first, run it,
+  look at the attribute on the destination, then set it under `rsync:` for all.
+
+```yaml
+rsync:
+  ownership: fake-super      # every folder
+folders:
+  - source: /data/config
+    destination: /mnt/tank/backup/config
+    ownership: fake-super    # or one folder only, while the rest stays off
+```
 
 ## TrueNAS SCALE
 
@@ -33,7 +61,10 @@ when the destination user is root and you want the original owners on the copy.
 
 5. **The TrueNAS card** needs an API key. Create one for the same or any user (*Credentials →
    Users → the user → API Keys* on current releases, the user menu's *API Keys* on older
-   ones), and pass it as `FILE__TRUENAS_API_KEY` as shown in [[Installation]]. The card then
+   ones), and pass it as `FILE__TRUENAS_API_KEY` as shown in [[Installation]]. On TrueNAS
+   25.04 and later also set `TRUENAS_USERNAME` to the user that owns the key: the card then
+   logs in with `auth.login_ex`, the method TrueNAS keeps, instead of
+   `auth.login_with_api_key`, which it plans to remove in release 28. The card then
    shows each pool's usage, health and last scrub plus the current alerts, and
    `/api/pool_status` carries the space left per pool for dashboards: the root dataset's
    `available`, in decimal TB (ZFS's own `T` is TiB, so `zfs list` shows smaller numbers). The NAS is asked at
@@ -73,9 +104,37 @@ sudo chown backup:backup /home/backup/.ssh/authorized_keys && sudo chmod 600 /ho
 sudo install -d -o backup -g backup /srv/backup
 ```
 
-`destination: /srv/backup/documents` and so on. To restrict the key to rsync only, prefix
-the `authorized_keys` line with `command="rrsync /srv/backup",restrict ` (`rrsync` ships
-with rsync) and use destinations relative to that root.
+`destination: /srv/backup/documents` and so on. To limit what the key can do, see the next
+section.
+
+## Limiting the key with rrsync
+
+`rrsync`, which ships with rsync, makes a key good for rsync into one folder and nothing
+else: no shell, no other path. Put it in front of the key's line in `authorized_keys`:
+
+```
+command="rrsync -wo /srv/backup/machine-a",restrict ssh-ed25519 AAAA... machine-a
+```
+
+- **`-wo`, write only:** the key can send but never read back, so a stolen key cannot copy
+  the backup out. A restore then needs another key or login; see [[Operations]].
+- **`-no-del`:** add it when the destination must never lose a file. A run with the
+  `--delete` toggle then fails with "option --delete has been disabled on this server"
+  instead of deleting; without it, `-wo` still lets `--delete` remove files.
+- **What `destination:` means:** a leading slash is the limited folder's top, so
+  `destination: /config` lands in `/srv/backup/machine-a/config`. Paths with `..` are
+  refused.
+- **Several machines, one account:** give each sending machine its own key line, each with
+  its own folder, so none can write into another's backup.
+
+**Check now** logs in and runs `true`. `rrsync` older than 3.4.1 refuses that command after
+the login; the Remote card then says "login works; the key is limited to rsync by rrsync"
+instead of a failure.
+
+Mind the destination's rsync version. rsync 3.5.0 (August 2026) hardened `rrsync` after
+CVE-2026-53783, and 3.5.2 (November 2026) fixed "uploads through `rrsync` when the
+destination file already exists": with 3.5.0 or 3.5.1 on the destination, a run can fail for
+every file that is already there, that is, on every run after the first.
 
 ## A second server at a friend's place
 

@@ -9,7 +9,8 @@ scheduler, so editing folders or the cron expression never needs a restart. A fi
 not parse or fails validation is reported once in the log with the path of the mistake, for
 example `folders[1].source: source must be an absolute path (got 'data/photos')`. While the
 file is broken the scheduler skips its runs and a manual run answers 400 with the same
-message; the log says when the file is readable again. At startup a broken file stops the
+message; the page stays up and shows the message in a red bar, and the log says when the
+file is readable again. At startup a broken file stops the
 container with exit code 2 so you notice.
 
 Two commands help:
@@ -34,6 +35,7 @@ docker exec remotebackups remotebackups print-config --redact  # the effective r
 | `RSYNC_EXTRA_OPTIONS` | | Extra rsync flags for every folder, split like a shell line: `--bwlimit=20m --chmod=D755,F644`. Added after `rsync.extra_options` from the file rather than replacing them, the one variable that adds instead of overriding |
 | `TRUENAS_API_KEY` | | Enables the TrueNAS card and the pool details in `/api/pool_status` |
 | `TRUENAS_HOST` | `REMOTE_HOST` | TrueNAS address when the API is not on the SSH host; may carry a port, `nas:8443` |
+| `TRUENAS_USERNAME` | | The API key's user. Set it on TrueNAS 25.04 and later: the card then logs in with `auth.login_ex`; without it, with the older method that TrueNAS removes in release 28 |
 | `TRUENAS_POOL_ALIASES` | | Rename pools in the UI and the API: `tank:disk-0,vault:disk-1` |
 | `TRUENAS_VERIFY_TLS` | `false` | Verify the TrueNAS certificate; home NAS boxes usually have a self-signed one |
 | `TRUENAS_ENABLED` | `auto` | `auto` means on when an API key is set; `true` without a key is an error |
@@ -41,6 +43,10 @@ docker exec remotebackups remotebackups print-config --redact  # the effective r
 | `UI_DARK_THEME` | `true` | Dark or light theme |
 | `UI_LOCALE` | browser's | Date format in the UI as a BCP 47 tag, `es-ES`, `en-GB`, `de` |
 | `UI_CLOCK` | `24h` | `24h` or `12h` |
+| `NOTIFY_URL` | | The webhook that gets a message when a backup needs attention; pass it as `FILE__NOTIFY_URL` when it carries a token. See [[Operations]] |
+| `NOTIFY_NAME` | `remotebackups` | This instance's name at the start of each message |
+| `WEB_TOKEN` | | When set, the page and the API want this token; 16 characters or more. Prefer `FILE__WEB_TOKEN`. See [[Networking]] |
+| `WEB_HOST` | every address | The one address the UI listens on, such as a tailnet IP or `127.0.0.1`; for a shared network namespace, see [[Networking]] |
 | `WEB_PORT` | `8080` | Only needed when another service in the same network namespace uses 8080, as with a Tailscale sidecar and Serve |
 | `TZ` | `Etc/UTC` | The schedule and every timestamp in logs |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` for the application log on stderr |
@@ -49,7 +55,7 @@ docker exec remotebackups remotebackups print-config --redact  # the effective r
 | `SECRETS_DIR` | `/run/secrets` | Where the key is expected (`ssh_key`) and where a relative `SSH_KEY` is looked up |
 | `FILE__<VAR>` | | Read `<VAR>` from the named file; wins over a plain `<VAR>`. The way to pass `TRUENAS_API_KEY` and `SSH_PASSWORD` |
 
-Every variable except `WEB_PORT`, `TZ`, `LOG_LEVEL`, `CONFIG_DIR`, `RUNTIME_DIR` and
+Every variable except `WEB_TOKEN`, `WEB_HOST`, `WEB_PORT`, `TZ`, `LOG_LEVEL`, `CONFIG_DIR`, `RUNTIME_DIR` and
 `SECRETS_DIR` has a matching key in `config.yaml`; the table below says which.
 
 ## config.yaml
@@ -74,7 +80,8 @@ schedule:
 
 rsync:
   options: ["-a", "-v", "-z", "--partial", "--stats"]
-  preserve_ownership: false   # true adds nothing; false adds --no-owner --no-group
+  ownership: "off"            # off adds --no-owner --no-group; preserve adds nothing;
+                              # fake-super adds --numeric-ids -M--fake-super
   extra_options: []           # appended to every folder; RSYNC_EXTRA_OPTIONS adds after these
   excludes: ["*.Trash*", "lost+found", "System Volume Information", ".DS_Store", "Thumbs.db", "desktop.ini", ".venv"]
 
@@ -84,6 +91,7 @@ folders:
     name: documents                  # optional; defaults to the last part of source; unique
     excludes: ["*.tmp"]              # added to rsync.excludes for this folder
     extra_options: []                # added after rsync.extra_options for this folder
+    ownership: null                  # null follows rsync.ownership; or off, preserve, fake-super
     allow_delete: true               # false: the --delete toggle never deletes here
     enabled: true                    # false keeps it listed but skipped
 
@@ -91,9 +99,15 @@ truenas:
   enabled: auto               # TRUENAS_ENABLED
   host: null                  # TRUENAS_HOST
   api_key: null               # TRUENAS_API_KEY; prefer FILE__TRUENAS_API_KEY in the environment
+  username: null              # TRUENAS_USERNAME: the API key's user, for the current login
   verify_tls: false           # TRUENAS_VERIFY_TLS
   pool_aliases: {}            # TRUENAS_POOL_ALIASES
   cache_seconds: 30           # how long an answer from the NAS is reused
+
+notify:
+  url: null                   # NOTIFY_URL; prefer FILE__NOTIFY_URL in the environment
+  name: remotebackups         # NOTIFY_NAME: the instance's name in the messages
+  unreachable_after: 3        # failed checks in a row, five minutes apart, before a message
 
 ui:
   dark_theme: true            # UI_DARK_THEME
@@ -132,6 +146,10 @@ hold a run forever. Manual runs are left alone, since someone is watching them.
 decided per run and are refused here, in `extra_options` and in a folder's `extra_options`;
 the check matches the start of the flag, so `--delete-after` and `--timeout=60` are refused
 too, and so are rsync's other spellings, `--del` and `-n` (alone or in a bundle like `-avn`).
+The same goes for these options handed to the destination's rsync through `-M`,
+`--remote-option=` or `--rsync-path=`, as in `-M--delete`; other remote options such as
+`-M--fake-super` are fine. `--remove-source-files` is refused everywhere: a backup never
+deletes from its source.
 
 Every entry in these lists must be one whole option starting with `-`. rsync reads a word
 without a dash as one more source to copy into the folder's destination, so a stray `X`
@@ -140,9 +158,12 @@ goes in the same entry as its option: `--exclude=cache/`, `--bwlimit=20m`, `-T/t
 `["--exclude", "cache/"]`. The same holds for `RSYNC_EXTRA_OPTIONS`, which is split like a
 shell line: `--bwlimit=20m '--exclude=a b'`.
 
-`preserve_ownership: false` adds `--no-owner
---no-group`, because a destination user that is not root cannot change file ownership and
-plain `-a` would end every run with exit 23. `excludes` become `--exclude=` arguments; the
+`ownership` says what happens to owners and groups. `off`, the default, adds `--no-owner
+--no-group`: a destination user that is not root cannot set owners anyway. `preserve` keeps
+them for a root destination user. `fake-super` keeps them for any destination user, in an
+extended attribute; see [[Destinations]]. A folder's own `ownership:` wins over this one.
+The older `preserve_ownership: true` still works and means `preserve`; `false` means `off`.
+`excludes` become `--exclude=` arguments; the
 defaults cover trash folders, OS metadata and Python virtualenvs.
 
 Flags go on the command line in this order: `options`, the ownership flags, the per-run
@@ -175,6 +196,36 @@ Useful per-folder options:
     excludes: ["*.xmp", "@eaDir"]
 ```
 
+### A source that holds snapshots
+
+A folder written by a snapshot tool such as rsnapshot holds one directory per day, `daily.0`
+being the newest, and a file that did not change is one file on disk with a name in every
+day. There are two ways to back it up:
+
+- **The newest snapshot only.** Point `source` at it and give the entry a `name:`, or it is
+  called `daily.0`. The destination holds one day, the newest. When the destination keeps
+  its own snapshots, such as a ZFS dataset on TrueNAS, the history is there instead.
+- **Every day.** Point `source` at the folder that holds the days and add `-H` to its
+  `extra_options`. rsync keeps the hard links, so the destination takes about as much room
+  as the source; without `-H` every day arrives as a full copy. All the days must be inside
+  that one entry, because rsync only sees links within one run, and it keeps a table of the
+  linked files in memory, which counts with millions of files.
+
+```yaml
+  - name: machine-b                           # the newest snapshot only
+    source: /data/snapshots/machine-b/daily.0
+    destination: /mnt/tank/backup/machine-b
+  - name: machine-c                           # every day, links kept
+    source: /data/snapshots/machine-c
+    destination: /mnt/tank/backup/machine-c-days
+    extra_options: ["-H"]
+```
+
+Either way, scheduled runs never delete. A day the snapshot tool has dropped, or a file gone
+from the newest snapshot, stays at the destination until a run with the `--delete` toggle.
+With every day, that is one more old day at the destination each night once the snapshot
+tool has reached its limit.
+
 ### truenas
 
 See [[Destinations]] for creating the API key. `host` defaults to `remote.host`; set it when
@@ -182,6 +233,14 @@ the web UI of the NAS is not on the SSH address, and add `:port` when it is not 
 `pool_aliases` renames pools in the card and in `/api/pool_status`, so a dashboard keeps a
 stable key when a pool is rebuilt under another name. `cache_seconds` may be `0`, which asks
 the NAS on every request.
+
+### notify
+
+With `url` set, the service posts a message when a backup needs attention and again when it
+is fine; [[Operations]] lists the events and how common receivers take them. `url` must
+start with `http://` or `https://`, and is a secret like the API key: it often carries the
+receiver's token. `unreachable_after` is how many failed checks of the login in a row make a
+message; the check runs every five minutes.
 
 ### ui and history
 

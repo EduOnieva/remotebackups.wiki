@@ -15,6 +15,7 @@ make fmt               # ruff format and the auto-fixes
 make build             # docker build -t remotebackups:dev .
 make run               # build, then docker compose up with that image (compose/docker-compose.dev.yml)
 make test-integration  # the compose stack in compose/: real sshd, the image, pytest, then a docker stop mid-run
+make test-page         # the page in headless Chromium (downloaded on first use), against the app with a fake engine
 make clean             # remove the virtualenv, the tool caches, coverage data and __pycache__
 ```
 
@@ -28,6 +29,7 @@ src/remotebackups/
   cli.py          --version, run, check-config, print-config, print-example-config, run-once, healthcheck
   scheduler.py    the cron loop; re-reads the expression every minute, skips when paused
   clock.py        time as a dependency, so tests never sleep
+  notify.py       the webhook messages: which runs and checks deserve one, sent off the loop
   logging_setup.py
                   logging to stderr; uvicorn's access log kept to warnings
   paths.py        where files live: /config, the runtime dir, /run/secrets
@@ -38,12 +40,14 @@ src/remotebackups/
                   log.py (the per-run log with its cap), stats.py (--stats parsing), exit_codes.py
   truenas/        client.py (the DDP WebSocket call, blocking), service.py (cache, de-duplicated warnings),
                   models.py (pools and alerts as the UI shows them)
-  web/            app.py, api.py, health.py, pages.py, sse.py, schemas.py, services.py (the protocols
-                  the web layer needs), static/ (app.js, app.css, favicon.svg), templates/index.html
+  web/            app.py, api.py, auth.py (the optional WEB_TOKEN), health.py, pages.py, sse.py,
+                  schemas.py, services.py (the protocols the web layer needs), static/ (app.js,
+                  login.js, app.css, favicon.svg), templates/ (index.html, login.html)
 tests/
   unit/           one module per source module; fake rsync, ssh, ssh-keygen and sshpass binaries in tests/fakes/bin,
-                  FakeClock and the control file in tests/fakes
+                  FakeClock, the control file and the web layer's fakes in tests/fakes
   web/            the API through httpx against the ASGI app, with fake engine and TrueNAS
+  page/           the page in a browser through Playwright, against the same app in uvicorn
   integration/    against the compose stack: real sshd, key and password users, a stop mid-run
 compose/          the integration stack, its sshd image, make run's override, and the pin of the actionlint image
 docs/wiki/        these pages; pushed to the GitHub wiki
@@ -62,18 +66,25 @@ stack is the only place a real ssh happens.
   a config with the real schema.
 - **Web** (`tests/web`): every endpoint, the CSRF guard, the SSE stream against a log file
   that grows, the custom files.
+- **Page** (`tests/page`, `make test-page`): the real page in headless Chromium through
+  Playwright, against the web app with the fake engine, served by uvicorn on a free port.
+  The tests click what a person clicks: Run and its confirm dialog, the toggles, Stop, the
+  runs and folders cards, Check now; they check the live log, the toasts, that values from
+  the configuration are shown as text, and the phone layout. Playwright and its pytest
+  plugin are their own dependency group, `page`, installed by default but never into the
+  image, which installs no group.
 - **Integration** (`tests/integration`, `make test-integration`): the image under test
   against a real `sshd` with a key user and a password user, started by Compose; then
   `compose/stop-test.sh` starts a slow run and stops the container, asserting exit 0 within
   the grace period and a *cancelled* record.
 
-`make check` is what the CI quality job runs. `pytest -k name` and `uv run pytest tests/web`
+`make check` is what the CI quality job runs; `make test-page` has a job of its own. `pytest -k name` and `uv run pytest tests/web`
 work as usual; `filterwarnings = error`, so a deprecation fails the test that triggers it.
 
 ## CI and the images
 
 Every push to `main`, `develop` and `wip`, and every pull request, runs: the quality job on
-Python 3.13 and 3.14 (the latter informational), an amd64 image build with a smoke test, the integration stack
+Python 3.13 and 3.14 (the latter informational), the browser tests, an amd64 image build with a smoke test, the integration stack
 against that very image, and an arm64 build. The Release workflow publishes images on pushes
 to `main` and `develop` and on tags:
 
@@ -82,13 +93,13 @@ to `main` and `develop` and on tags:
 | push to `develop` | `develop` |
 | push to `main` | `latest` |
 | tag `vX.Y` | `X.Y` and `X` |
-| every Monday, and on demand | `latest`, `X.Y` and `X` rebuilt from `main` |
+| every Tuesday, and on demand | `latest`, `X.Y` and `X` rebuilt from `main` |
 
 Nothing is pushed before it is tested: the Release workflow first builds the amd64 image and
 runs the integration stack against it, and the amd64 image it then pushes is that same
 build. The weekly and on-demand runs end with a Trivy scan of that image, which fails the run
 when a vulnerability has a fix the image lacks, whatever its severity; the image is already
-published by then, since a rebuilt image is better than the one it replaces. A failed Monday
+published by then, since a rebuilt image is better than the one it replaces. A failed Tuesday
 run therefore means either a broken build or something to ship.
 
 Images go to Docker Hub and GHCR for amd64 and arm64, with provenance and an SBOM. The

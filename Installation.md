@@ -33,6 +33,11 @@ directory with mode 0600, so
 it does not matter how the file is owned or protected on the host, and nothing in `/config`
 ever holds it.
 
+Keep the key file outside every folder you back up, or every run copies it to the
+destination. If it has to stay inside one, add it to that folder's `excludes:` as a path from
+the folder's top: for a folder mounted from `/home/you`, the key `/home/you/.ssh/remotebackups`
+is `/.ssh/remotebackups`.
+
 ## Direct destination
 
 A destination on your LAN, or a host your server already reaches through a VPN. This is the
@@ -123,9 +128,10 @@ secrets:
     file: /home/you/.config/remotebackups/truenas_key
 ```
 
-`FILE__<VAR>` works for every variable and wins over a plain `<VAR>`. The file's trailing
-newline is stripped. Two exceptions: the healthcheck reads `WEB_PORT` from the environment
-itself, and the timestamps in the logs follow the process's own `TZ`, so set those two plainly.
+`FILE__<VAR>` works for every variable and wins over a plain `<VAR>`, `WEB_TOKEN` included. The file's trailing
+newline is stripped. Three exceptions: the healthcheck reads `WEB_HOST` and `WEB_PORT` from
+the environment itself, and the timestamps in the logs follow the process's own `TZ`, so set
+those plainly.
 
 ## The container hardening
 
@@ -155,12 +161,13 @@ is not the case. The two capabilities are what root keeps.
 | `develop` | the `develop` branch, where changes land first |
 
 Published on Docker Hub (`eduonieva/remotebackups`) and GHCR (`ghcr.io/eduonieva/remotebackups`)
-for amd64 and arm64. The release tags are rebuilt every Monday from the same code, so
+for amd64 and arm64. The release tags are rebuilt every Tuesday from the same code, so
 Alpine's fixes for the image's system packages arrive with a `docker compose pull`; a newer
 Python or library arrives with a release. The runtime image carries no pip; the only Python
 packages in it are the application's own.
 
-Updating is `docker compose pull && docker compose up -d`. Nothing in `/config` is rewritten
+Updating is `docker compose pull && docker compose up -d`; it cancels a run in progress, so
+see [[Operations]] before you let an automatic updater do it. Nothing in `/config` is rewritten
 on upgrade: `remotebackups print-example-config` prints the current template so you can see
 new keys, and every new key has a default.
 

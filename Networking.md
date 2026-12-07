@@ -61,9 +61,24 @@ services:
 
 ## Who can reach the UI
 
-There is no login. The UI starts and stops backups, deletes history and shows your paths,
+The UI has no accounts. It starts and stops backups, deletes history and shows your paths,
 so it belongs where only you can reach it: on the tailnet, on the LAN, or behind a reverse
 proxy that authenticates. Do not publish port 8080 on a public address.
+
+`WEB_TOKEN` is a second lock, not a reason to publish the port. When it is set, everything
+wants the token except `/healthz` (Docker's own check), the page's static files and the
+login page:
+
+- **The page** sends you to a login that asks for the token once and sets a cookie for the
+  browser session. The cookie holds a keyed hash of the token, is `HttpOnly` and
+  `SameSite=Strict`, and is `Secure` when the page is reached over HTTPS, as through a proxy
+  that sets `X-Forwarded-Proto`.
+- **Scripts and dashboards** send `Authorization: Bearer <token>`.
+- **Choosing it:** 16 characters or more, for example `openssl rand -hex 24`, passed as
+  `FILE__WEB_TOKEN` so it is not in `docker inspect`. Changing it logs every browser out.
+
+The token also blocks a trick the origin check below cannot: a hostile page that makes its
+own domain name point to your server's address and talks to the UI as "the same origin".
 
 What the UI does enforce: every state-changing call (`POST`, `PUT`, `DELETE`) must carry
 `Content-Type: application/json` and come from the page's own origin, checked through the
@@ -74,6 +89,14 @@ pass:
 ```bash
 curl -X POST -H 'Content-Type: application/json' http://remotebackups:8080/api/runs -d '{"dry_run": true}'
 ```
+
+The UI listens on every address of its network namespace. With a published port that is
+what you want: Docker's `ports:` decides who reaches it. With the Tailscale sidecar or
+`network_mode: host` there is no `ports:` line, and every address of the sidecar or of the
+host answers, the LAN's included. `WEB_HOST` narrows that to one address: the sidecar's
+tailnet IP, a host's LAN address, or `127.0.0.1` when only a reverse proxy on the same host
+should reach it. It must be an address the container has when it starts, or it stops with
+"is ... not an address of this container?".
 
 ## Reverse proxies
 
@@ -134,7 +157,7 @@ port 8080 answers.
 
 The web UI listens on 8080 inside the container; `WEB_PORT` changes that when something
 else in the same network namespace already uses it. The Docker `HEALTHCHECK` asks `/healthz`
-on that port with busybox `wget`, so it follows `WEB_PORT` on its own and ignores any proxy
-variable; `remotebackups healthcheck` asks the same by hand. `/healthz` answers 503 only when
+on that port with busybox `wget`, on loopback or on the address `WEB_HOST` names, so it
+follows both on its own and ignores any proxy variable; `remotebackups healthcheck` asks the same by hand. `/healthz` answers 503 only when
 the scheduler loop has died; an unreachable
 destination is shown in the UI and is not a health failure, because a sleeping NAS is normal.

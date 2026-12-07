@@ -45,9 +45,11 @@ An entry in an options list does not start with `-`. rsync would take it as one 
 and copy it into the folder's destination. Usually a typo (`X` for `-X`) or a value written
 as its own entry: write `--exclude=cache/` rather than `["--exclude", "cache/"]`.
 
-**`Cannot start: the web UI cannot listen on port 8080`** (exit 3)
+**`Cannot start: the web UI cannot listen on 0.0.0.0 port 8080`** (exit 3)
 Something else in the container's network namespace already uses the port, typically with
-the Tailscale sidecar. `WEB_PORT` selects another one; the healthcheck follows it.
+the Tailscale sidecar. `WEB_PORT` selects another one; the healthcheck follows it. With
+"Address not available", the address in `WEB_HOST` is not one the container has: with the
+Tailscale sidecar, use its tailnet IP, and check that the sidecar was up first.
 
 **`Cannot start: cannot write /config (Read-only file system)`** (exit 3)
 The container is read-only (`read_only: true` in the compose files) and `/config` is not a
@@ -93,10 +95,15 @@ user). The exact login can be tried by hand with the generated configuration:
 ## Runs
 
 **`rsync exit 23: partial transfer due to error`**
-Some files were not transferred; the lines above it in the log say which and why. The two
-usual causes: `preserve_ownership: true` with a destination user that is not root (every
-file "fails" at the ownership step), and files the container cannot read. The run is marked
+Some files were not transferred; the lines above it in the log say which and why. The usual
+causes: files the container cannot read, and attributes the destination refuses to set, such
+as permissions on a share whose ACLs forbid it, or the extended attribute of `ownership:
+fake-super` on a file system without user extended attributes. The run is marked
 *completed with errors*, or *failed* when every folder failed; everything else was copied.
+
+**Runs through `rrsync` fail for files that already exist at the destination**
+Check the destination's rsync version: 3.5.0 and 3.5.1 have this bug in `rrsync`, and 3.5.2
+fixes it. See [[Destinations]].
 
 **`rsync exit 255: ssh could not connect or authenticate`**
 The same causes as a red Remote card; the ssh message is in the log just above. The Remote
@@ -118,15 +125,25 @@ Often the destination ran out of space, or the remote rsync died. The lines abov
 The folder's `source:` does not exist in the container: the bind mount is missing or its
 host path is wrong. The Folders card shows a *source missing* chip for it.
 
+**`source directory is empty inside the container; --delete would empty the backup, so rsync was not started`**
+A run with `--delete` found the folder's source empty. Usually the bind mount's host path is
+wrong or the disk behind it is not mounted, so Docker created an empty directory; fix the
+mount. If the folder really is empty and its backup should be emptied too, delete the
+files on the destination by hand.
+
 **`run ... is already active`** (409) and **`Scheduled run skipped: run ... is still active`**
 One run at a time. Wait for it or press Stop.
 
 **`another process holds the run lock; is run-once active?`**
-A `run-once` from the CLI is in progress, or an earlier one was killed and its lock not
-released; the lock is a file lock, so a finished process always releases it.
+A `run-once` from the CLI is in progress. The lock is a file lock, so a finished or killed
+process always releases it.
+
+**`Not started: another run is active (the service's or another run-once)`**
+`run-once` found a run in progress and did nothing; wait for that run, or stop it.
 
 **`Scheduler cannot read the configuration, retrying every minute: ...`** and **`Scheduled run skipped, the configuration is invalid: ...`**
-`config.yaml` was edited into an invalid state while the container runs. The rest of the line
+`config.yaml` was edited into an invalid state while the container runs. The page shows the
+same message in a red bar at the top until the file is fixed. The rest of the line
 names the problem, as in `Configuration problems:` above; fix the file and the log says
 `Scheduler can read the configuration again`. A manual run meanwhile answers 400 with
 `configuration is invalid: ...`.
@@ -189,9 +206,10 @@ The NAS is off, asleep, or `TRUENAS_HOST` is not where its web UI answers. The c
 back on its own; a certificate error means `TRUENAS_VERIFY_TLS=true` with a self-signed
 certificate.
 
-**`API key rejected`**
+**`API key rejected`** or **`API key rejected for user ... (AUTH_ERR)`**
 The key is wrong or was revoked. If it came from `FILE__TRUENAS_API_KEY`, check the file
-has only the key.
+has only the key. With `TRUENAS_USERNAME` set, it must be the user that owns the key; on
+TrueNAS older than 25.04, which does not know that login, leave `TRUENAS_USERNAME` unset.
 
 **`DDP handshake rejected: ...`**
 Something answered at `wss://<TRUENAS_HOST>/websocket` but not as the TrueNAS API. Point
