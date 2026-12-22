@@ -38,7 +38,10 @@ or use `auto`, which turns TrueNAS on only when a key is set.
 so `rsync.options`, `rsync.extra_options`, `RSYNC_EXTRA_OPTIONS` and a folder's
 `extra_options` refuse them, as do their other spellings `--del` and `-n` (also inside a
 bundle such as `-avn`). Remove the flag; use the toggles, `run-once --delete` or
-`schedule.rsync_timeout` instead.
+`schedule.rsync_timeout` instead, and a folder's `mirror: true` for `--delete` on every run.
+
+**`folders[0]: mirror: true and allow_delete: false contradict each other`**
+One says every run of the folder deletes, the other that none may. Remove one of the two.
 
 **`folders[0].extra_options: 'X' is not an option and rsync would copy it as a path`**
 An entry in an options list does not start with `-`. rsync would take it as one more source
@@ -55,6 +58,14 @@ Tailscale sidecar, use its tailnet IP, and check that the sidecar was up first.
 The container is read-only (`read_only: true` in the compose files) and `/config` is not a
 mounted folder. When the message names `/run/remotebackups` instead, the runtime tmpfs is
 missing. Add the `volumes:` or the `tmpfs:` line from the compose files.
+
+**`Cannot start: cannot write /config/runs (Permission denied). /config and its runs/ and ssh/ must belong to root`** (exit 3)
+The host folder mounted at `/config`, or `runs/` or `ssh/` inside it, belongs to another
+user (the message may name `/config`, `/config/ssh` or `/config/config.yaml` and say
+"Operation not permitted"). Since 2.11 the compose files no longer give the container
+`DAC_OVERRIDE`, so root inside writes only what is root's. The message ends with the line
+that fixes it; on the host, beside the compose file:
+`sudo chown root: config && sudo chown -R root: config/runs config/ssh`.
 
 **`/config is not a mounted volume; configuration and history will be lost with the container`**
 A warning at startup: `/config` is in the container's own filesystem. Add the volume. Up to
@@ -126,7 +137,8 @@ The folder's `source:` does not exist in the container: the bind mount is missin
 host path is wrong. The Folders card shows a *source missing* chip for it.
 
 **`source directory is empty inside the container; --delete would empty the backup, so rsync was not started`**
-A run with `--delete` found the folder's source empty. Usually the bind mount's host path is
+A run with `--delete`, or any run of a folder with `mirror: true`, found the folder's source
+empty. Usually the bind mount's host path is
 wrong or the disk behind it is not mounted, so Docker created an empty directory; fix the
 mount. If the folder really is empty and its backup should be emptied too, delete the
 files on the destination by hand.
@@ -166,6 +178,51 @@ resumes.
 A single run produced more than `history.max_log_bytes` of rsync output, typically `-v`
 listing millions of files. Raise the cap, or drop `-v` from `rsync.options` and read the
 `--stats` summary instead.
+
+## Signing in
+
+The login page says in one sentence why a sign-in failed; the container log has the detail
+in a line that starts with `Sign-in refused: via=provider`.
+
+**`environment: the sign-in needs OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, WEB_PUBLIC_URL together`** (exit 2)
+Only some of the four are set; the line names the missing ones. Set all, or none.
+
+**`reason=invalid_request: The request is otherwise malformed`**
+The provider refused the request. With Authentik, its own log says why; the usual cause is
+a provider without the *Authorization Code* grant type, as one created through its API has.
+
+**`reason=mismatching_issuer`**, or the login page says the provider did not answer as expected
+`OIDC_ISSUER` is not the `issuer` of the provider's discovery document. Open
+`<OIDC_ISSUER>.well-known/openid-configuration` and copy `issuer` exactly; Authentik's ends
+with a slash. `ConnectError` or `HTTPStatusError` in the log line instead means the
+container cannot reach that address: it must resolve and answer from inside the container.
+
+**`reason=the provider signs ID tokens with the client secret (HS256)`**
+The provider has no signing key. In Authentik, select a certificate as the provider's
+*Signing Key*, then restart this container.
+
+**`reason=invalid_grant`** or **`invalid_client`**
+The provider refused the code or the client: a wrong `OIDC_CLIENT_SECRET` (a
+`FILE__OIDC_CLIENT_SECRET` whose file holds more than the secret), or a redirect URI that is
+not exactly `<WEB_PUBLIC_URL>/login/callback` on the provider's side.
+
+**`reason=mismatching_state`**
+The way back arrived in a browser that did not start the sign-in, or more than an hour
+later, or cookies are blocked for the page. Start again from the page.
+
+**`reason=invalid_claim` or `bad_signature` or `expired_token`**
+The ID token failed a check. `iss`: see the issuer above. `expired_token` with a healthy
+provider: the clock of one of the two machines is off by more than two minutes.
+
+**`reason=not a member of group ...`**
+`OIDC_GROUP` names a group the person is not in, or the provider sends no `groups` claim:
+with Authentik it comes with the `profile` scope.
+
+**`the read-only token only opens GET /api/status and /api/pool_status`** (403)
+`WEB_READ_TOKEN` was sent to another call. Use `WEB_TOKEN` for a script that needs more.
+
+**Everyone is signed out after a restart**
+Expected without `WEB_SESSION_SECRET`; see [[Networking]].
 
 ## The UI
 
